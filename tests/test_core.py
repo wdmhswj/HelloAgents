@@ -9,9 +9,22 @@ from hello_agents.core import LLMException
 class DummyLLM(HelloAgentsLLM):
     """用于本地单元测试的假 LLM"""
 
-    def __init__(self) -> None:
-        super().__init__(model="dummy-model", api_key="dummy-key", provider="dummy")
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        session_id: Optional[str] = None,
+        default_headers: Optional[Dict[str, str]] = None,
+    ) -> None:
+        super().__init__(
+            model="dummy-model",
+            api_key="dummy-key",
+            provider="dummy",
+            base_url=base_url,
+            session_id=session_id,
+            default_headers=default_headers,
+        )
         self.last_messages: List[Dict[str, Any]] = []
+        self.captured_headers: List[Optional[Dict[str, str]]] = []
 
     def invoke(
         self,
@@ -21,6 +34,7 @@ class DummyLLM(HelloAgentsLLM):
         **kwargs: Any,
     ) -> str:
         self.last_messages = messages
+        self.captured_headers.append(kwargs.get("extra_headers"))
         return f"echo: {messages[-1]['content']}"
 
     def stream_invoke(
@@ -31,6 +45,7 @@ class DummyLLM(HelloAgentsLLM):
         **kwargs: Any,
     ) -> Iterator[str]:
         self.last_messages = messages
+        self.captured_headers.append(kwargs.get("extra_headers"))
         yield "hello "
         yield "world"
 
@@ -94,3 +109,123 @@ def test_llm_missing_key_raises(monkeypatch) -> None:
     except LLMException:
         return
     raise AssertionError("Expected LLMException")
+
+
+def test_llm_opencode_default_headers_auto_and_override(monkeypatch) -> None:
+    monkeypatch.delenv("LLM_SESSION_ID", raising=False)
+
+    llm1 = HelloAgentsLLM(
+        model="m",
+        api_key="k",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+    )
+    llm2 = HelloAgentsLLM(
+        model="m",
+        api_key="k",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+    )
+    h1 = llm1._build_default_headers()
+    h2 = llm2._build_default_headers()
+    assert h1["x-opencode-session"].startswith("ses_")
+    assert (
+        h1["x-opencode-session"]
+        == llm1._build_default_headers()["x-opencode-session"]
+    )
+    assert h1["x-opencode-session"] != h2["x-opencode-session"]
+    assert h1["User-Agent"].startswith("hello-agents/")
+
+    # 显式 default_headers 与 session_id 优先级
+    llm_explicit = HelloAgentsLLM(
+        model="m",
+        api_key="k",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        session_id="ses_should_not_override",
+        default_headers={
+            "X-OpenCode-Session": "ses_custom",
+            "User-Agent": "my-agent/1.0",
+        },
+    )
+    h_explicit = llm_explicit._build_default_headers()
+    assert h_explicit["X-OpenCode-Session"] == "ses_custom"
+    assert "x-opencode-session" not in h_explicit
+    assert h_explicit["User-Agent"] == "my-agent/1.0"
+
+    # 非 OpenCode 地址不自动注入 x-opencode-session
+    llm_other = HelloAgentsLLM(
+        model="m",
+        api_key="k",
+        base_url="https://api.openai.com/v1",
+    )
+    assert llm_other._build_default_headers() == {}
+
+    # 环境变量 LLM_SESSION_ID 可被读取
+    monkeypatch.setenv("LLM_SESSION_ID", "ses_from_env")
+    llm_env = HelloAgentsLLM(
+        model="m",
+        api_key="k",
+        base_url="https://opencode.ai/inference/go/openai/v1",
+    )
+    assert llm_env._build_default_headers()["x-opencode-session"] == "ses_from_env"
+
+
+def test_agent_opencode_session_lifecycle(monkeypatch) -> None:
+    monkeypatch.delenv("LLM_SESSION_ID", raising=False)
+    shared_llm = DummyLLM(base_url="https://opencode.ai/inference/go/openai/v1")
+
+    agent_a = SimpleAgent(name="A", llm=shared_llm)
+    agent_b = SimpleAgent(name="B", llm=shared_llm)
+
+    # 同会话多轮（含流式）复用相同 ID
+    agent_a.run("turn 1")
+    list(agent_a.stream_run("turn 2"))
+    # 不同会话共享同一 LLM 时彼此隔离
+    agent_b.run("other conv")
+
+    h_a1, h_a2, h_b1 = shared_llm.captured_headers
+    assert h_a1 is not None and h_a2 is not None and h_b1 is not None
+    assert (
+        h_a1["x-opencode-session"] == h_a2["x-opencode-session"] == agent_a.session_id
+    )
+    assert h_b1["x-opencode-session"] == agent_b.session_id
+    assert agent_a.session_id != agent_b.session_id
+
+    # clear_history(reset_session=False) 保留会话 ID
+    old_id = agent_a.session_id
+    agent_a.clear_history(reset_session=False)
+    assert agent_a.session_id == old_id
+
+    # clear_history() 默认轮换新会话 ID
+    agent_a.clear_history()
+    assert agent_a.session_id != old_id
+    agent_a.run("new conv")
+    assert shared_llm.captured_headers[-1] == {"x-opencode-session": agent_a.session_id}
+
+    # 单次调用 extra_headers 覆盖优先级最高
+    agent_a.run("once", extra_headers={"X-OpenCode-Session": "ses_once"})
+    assert shared_llm.captured_headers[-1] == {"X-OpenCode-Session": "ses_once"}
+    agent_a.run("back to conv")
+    assert shared_llm.captured_headers[-1] == {"x-opencode-session": agent_a.session_id}
+
+
+def test_agent_explicit_and_llm_explicit_session_precedence(monkeypatch) -> None:
+    monkeypatch.delenv("LLM_SESSION_ID", raising=False)
+    pinned_llm = DummyLLM(
+        base_url="https://opencode.ai/inference/go/openai/v1",
+        session_id="ses_llm_pinned",
+    )
+
+    # Agent 未显式指定时，尊重 LLM 的显式 session_id（不注入 extra_headers 覆盖它）
+    agent_default = SimpleAgent(name="default", llm=pinned_llm)
+    agent_default.run("hi")
+    assert pinned_llm.captured_headers[-1] is None
+
+    # Agent 显式指定 session_id（如跨进程续聊）时，覆盖 LLM 默认/显式 ID
+    agent_resumed = SimpleAgent(name="resumed", llm=pinned_llm, session_id="ses_saved")
+    agent_resumed.run("continue")
+    assert pinned_llm.captured_headers[-1] == {"x-opencode-session": "ses_saved"}
+
+    # 非 OpenCode LLM 且无显式 session_id 时不注入额外请求头
+    other_llm = DummyLLM(base_url="https://api.openai.com/v1")
+    agent_other = SimpleAgent(name="other", llm=other_llm)
+    agent_other.run("hello")
+    assert other_llm.captured_headers[-1] is None
