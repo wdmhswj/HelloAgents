@@ -2,7 +2,15 @@
 
 from typing import Any, Dict, Iterator, List, Optional
 
-from hello_agents import Config, HelloAgentsLLM, Message, SimpleAgent
+from hello_agents import (
+    Config,
+    HelloAgentsLLM,
+    Message,
+    SimpleAgent,
+    Tool,
+    ToolParameter,
+    ToolRegistry,
+)
 from hello_agents.core import LLMException
 
 
@@ -229,3 +237,150 @@ def test_agent_explicit_and_llm_explicit_session_precedence(monkeypatch) -> None
     agent_other = SimpleAgent(name="other", llm=other_llm)
     agent_other.run("hello")
     assert other_llm.captured_headers[-1] is None
+
+
+class SequenceLLM(HelloAgentsLLM):
+    """按预设序列返回响应并记录每次调用参数"""
+
+    def __init__(
+        self,
+        responses: List[str],
+        base_url: Optional[str] = None,
+    ) -> None:
+        super().__init__(
+            model="seq-model",
+            api_key="dummy-key",
+            provider="dummy",
+            base_url=base_url,
+        )
+        self._responses = list(responses)
+        self.calls: List[Dict[str, Any]] = []
+
+    def invoke(
+        self,
+        messages: List[Dict[str, Any]],
+        temperature: float = 0.7,
+        max_tokens: Optional[int] = None,
+        **kwargs: Any,
+    ) -> str:
+        self.calls.append(
+            {
+                "messages": list(messages),
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "extra_headers": kwargs.get("extra_headers"),
+            }
+        )
+        idx = min(len(self.calls) - 1, len(self._responses) - 1)
+        return self._responses[idx]
+
+
+class _AddTool(Tool):
+    def __init__(self) -> None:
+        super().__init__(name="add", description="计算两个整数的和")
+
+    def run(self, parameters: Dict[str, Any]) -> str:
+        return str(int(parameters["a"]) + int(parameters["b"]))
+
+    def get_parameters(self) -> List[ToolParameter]:
+        return [
+            ToolParameter(name="a", type="integer", description="第一个加数"),
+            ToolParameter(name="b", type="integer", description="第二个加数"),
+        ]
+
+
+def test_simple_agent_system_prompt_not_duplicated() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_AddTool())
+    llm = DummyLLM()
+    agent = SimpleAgent(name="helper", llm=llm, tool_registry=registry)
+
+    agent.run("first")
+    prompt_1 = llm.last_messages[0]["content"]
+    assert "add" in prompt_1
+
+    agent.run("second")
+    prompt_2 = llm.last_messages[0]["content"]
+    assert prompt_2 == prompt_1
+    assert agent.system_prompt is None
+
+
+def test_simple_agent_tool_call_roundtrip_and_session(monkeypatch) -> None:
+    monkeypatch.delenv("LLM_SESSION_ID", raising=False)
+    registry = ToolRegistry()
+    registry.register_tool(_AddTool())
+    llm = SequenceLLM(
+        responses=[
+            '我来计算一下：[TOOL_CALL:add:{"a": 2, "b": 3}]',
+            "计算结果是 5",
+        ],
+        base_url="https://opencode.ai/inference/go/openai/v1",
+    )
+    agent = SimpleAgent(
+        name="calc",
+        llm=llm,
+        config=Config(temperature=0.2, max_tokens=128),
+        tool_registry=registry,
+    )
+
+    reply = agent.run("2 + 3 等于几？")
+    assert reply == "计算结果是 5"
+    assert len(llm.calls) == 2
+
+    # 第二轮消息中包含工具返回结果，且每轮均保持相同参数与会话 ID
+    turn2_messages = llm.calls[1]["messages"]
+    assert any("5" in msg["content"] for msg in turn2_messages if msg["role"] == "user")
+    assert llm.calls[0]["temperature"] == llm.calls[1]["temperature"] == 0.2
+    assert llm.calls[0]["max_tokens"] == llm.calls[1]["max_tokens"] == 128
+    assert llm.calls[0]["extra_headers"] == {"x-opencode-session": agent.session_id}
+    assert llm.calls[1]["extra_headers"] == {"x-opencode-session": agent.session_id}
+
+    # 历史仅记录用户提问与最终回复
+    history = agent.get_history()
+    assert len(history) == 2
+    assert history[0].content == "2 + 3 等于几？"
+    assert history[1].content == "计算结果是 5"
+
+
+def test_simple_agent_invalid_tool_json_feedback() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_AddTool())
+    llm = SequenceLLM(
+        responses=[
+            "[TOOL_CALL:add:{bad json}]",
+            "参数格式有误，请重新说明。",
+        ]
+    )
+    agent = SimpleAgent(name="calc", llm=llm, tool_registry=registry)
+
+    reply = agent.run("算一下")
+    assert reply == "参数格式有误，请重新说明。"
+    assert len(llm.calls) == 2
+    feedback = llm.calls[1]["messages"][-1]["content"]
+    assert "参数解析失败" in feedback
+
+
+def test_simple_agent_max_tool_iterations() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(_AddTool())
+    llm = SequenceLLM(responses=['[TOOL_CALL:add:{"a": 1, "b": 1}]'])
+    agent = SimpleAgent(
+        name="loop",
+        llm=llm,
+        tool_registry=registry,
+        max_tool_iterations=2,
+    )
+
+    reply = agent.run("一直算")
+    # 2 轮工具迭代 + 1 次超限兜底调用
+    assert len(llm.calls) == 3
+    assert reply == '[TOOL_CALL:add:{"a": 1, "b": 1}]'
+
+
+def test_simple_agent_ignores_tool_call_without_registry() -> None:
+    llm = SequenceLLM(responses=['[TOOL_CALL:add:{"a": 1, "b": 1}]'])
+    agent = SimpleAgent(name="plain", llm=llm)
+
+    reply = agent.run("test")
+    assert len(llm.calls) == 1
+    assert reply == '[TOOL_CALL:add:{"a": 1, "b": 1}]'
