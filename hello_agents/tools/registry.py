@@ -1,6 +1,6 @@
 """工具注册表"""
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from .base import Tool
 
@@ -47,16 +47,22 @@ class ToolRegistry:
         info = self._functions.get(name)
         return info["func"] if info else None
 
-    def execute_tool(self, name: str, input_text: str) -> str:
+    def execute_tool(self, name: str, params: Union[str, Dict[str, Any]]) -> str:
         """按名称执行工具"""
         if name in self._tools:
             try:
-                return self._tools[name].run({"input": input_text})
+                if isinstance(params, str):
+                    params = {"input": params}
+                tool = self._tools[name]
+                if not tool.validate_parameters(params):
+                    return f"错误：执行工具 '{name}' 时缺少必需参数。" 
+                return tool.run(params)
             except Exception as exc:
                 return f"错误：执行工具 '{name}' 时发生异常: {exc}"
 
         if name in self._functions:
             try:
+                input_text = params if isinstance(params, str) else params.get("input", "")
                 return self._functions[name]["func"](input_text)
             except Exception as exc:
                 return f"错误：执行工具 '{name}' 时发生异常: {exc}"

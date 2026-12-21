@@ -51,3 +51,48 @@ def test_tool_registry_lifecycle() -> None:
     registry.clear()
     assert registry.list_tools() == []
     assert registry.get_tools_description() == "暂无可用工具"
+
+
+class AddTool(Tool):
+    """用于测试多参数工具调用的加法工具"""
+
+    def __init__(self) -> None:
+        super().__init__(name="add", description="计算两个整数的和")
+
+    def run(self, parameters: Dict[str, Any]) -> str:
+        a = int(parameters["a"])
+        b = int(parameters["b"])
+        return str(a + b)
+
+    def get_parameters(self) -> List[ToolParameter]:
+        return [
+            ToolParameter(
+                name="a",
+                type="integer",
+                description="第一个加数",
+                required=True,
+            ),
+            ToolParameter(
+                name="b",
+                type="integer",
+                description="第二个加数",
+                required=True,
+            ),
+        ]
+
+
+def test_tool_registry_multi_parameters() -> None:
+    registry = ToolRegistry()
+    registry.register_tool(AddTool())
+
+    # 1. 正常传入多参数字典
+    assert registry.execute_tool("add", {"a": 2, "b": 3}) == "5"
+
+    # 2. 缺少必需参数时，应返回可读的错误提示（不抛出未捕获异常）
+    missing_result = registry.execute_tool("add", {"a": 2})
+    assert "错误" in missing_result or "缺少" in missing_result
+
+    # 3. 校验 OpenAI schema 导出
+    schema = registry.get_tool("add").to_openai_schema()
+    assert schema["function"]["parameters"]["required"] == ["a", "b"]
+    assert schema["function"]["parameters"]["properties"]["a"]["type"] == "integer"
