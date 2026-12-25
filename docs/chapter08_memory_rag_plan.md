@@ -17,7 +17,7 @@
 | --- | --- | --- | --- |
 | 里程碑 1 | 缺口 2 | `ToolRegistry` 支持结构化多参数字典与参数校验 | ✅ 已完成 |
 | 里程碑 2 | 缺口 1 | `SimpleAgent` 接入 JSON 工具调用闭环与容错 | ✅ 已完成 |
-| 里程碑 3 | 缺口 3 | `hello_agents/memory/` 记忆核心层、`MemoryTool` 与配置 | ⏳ 待实现 |
+| 里程碑 3 | 缺口 3 | `hello_agents/memory/` 记忆核心层、`MemoryTool` 与配置 | ✅ 已完成 |
 | 里程碑 4 | 缺口 4 | `pyproject.toml` 依赖分组、轻量 RAG 流水线、`RAGTool` 与可选后端 | ⏳ 待实现 |
 
 ---
@@ -52,59 +52,53 @@
 
 ---
 
-## 5. 里程碑 3：搭建 `hello_agents/memory/` 记忆核心层与 `MemoryTool`
+## 5. 里程碑 3：搭建 `hello_agents/memory/` 记忆核心层与 `MemoryTool`（已完成）
 
 ### 目标
 在不依赖 Qdrant / Neo4j / PyTorch 的前提下，本地完整跑通记忆的数据模型、多类型管理、检索、更新、删除、巩固与遗忘，并封装为 `MemoryTool` 接入 `SimpleAgent`。
 
-### 建议目录结构
+### 已落地目录结构
 ```text
 hello_agents/
 ├── memory/
-│   ├── __init__.py
-│   ├── base.py              # MemoryItem、MemoryConfig、BaseMemory
-│   ├── embedding.py         # EmbeddingModel 抽象 + 轻量兜底实现
+│   ├── __init__.py          # 统一导出记忆核心、类型与嵌入接口
+│   ├── base.py              # MemoryItem、MemoryConfig、BaseMemory（Pydantic v2）
+│   ├── embedding.py         # EmbeddingModel、HashEmbedding、OpenAICompatibleEmbedding
 │   ├── manager.py           # MemoryManager 统一管理入口
 │   └── types/
-│       ├── __init__.py
-│       ├── working.py       # 工作记忆（内存 + 容量上限 + TTL 过期）
-│       ├── episodic.py      # 情景记忆（事件记录，可落盘 sqlite3）
-│       ├── semantic.py      # 语义记忆（事实/知识本地存储与检索）
-│       └── perceptual.py    # 感知记忆（可选，留到最后）
+│       ├── __init__.py      # 导出 Working / Episodic / SemanticMemory
+│       ├── working.py       # 工作记忆（内存 + 容量/token + TTL + forget）
+│       ├── episodic.py      # 情景记忆（SQLite 单一数据源）
+│       ├── semantic.py      # 语义记忆（SQLite + 轻量向量混合检索）
+│       └── perceptual.py    # 感知记忆（占位，enable_perceptual=True 抛 NotImplementedError）
 └── tools/
+    ├── __init__.py          # 导出 MemoryTool
     └── builtin/
-        └── memory_tool.py   # 将 MemoryManager 封装为 Tool
+        ├── __init__.py      # 导出 MemoryTool
+        └── memory_tool.py   # 将 MemoryManager 封装为标准 Tool
 ```
 
-### 配置补充（`.env.example`）
-按需补充嵌入与存储环境变量说明：
-- `EMBED_MODEL_TYPE`（如 `tfidf` / `dashscope` / `openai` / `local`）
-- `EMBED_MODEL_NAME`
-- `EMBED_API_KEY`
-- `EMBED_BASE_URL`
-- 预留的 `QDRANT_*` / `NEO4J_*` 说明
+### 已完成内容
+1. **`hello_agents/memory/base.py`**：使用 Pydantic v2 定义 `MemoryItem`、`MemoryConfig`、`BaseMemory`。
+2. **`hello_agents/memory/embedding.py`**：
+   - 定义 `EmbeddingModel` 抽象基类与 `cosine_similarity()`。
+   - 默认零重依赖兜底 `HashEmbedding`（128 维 MD5 特征哈希 + 中英文单字/bigram + L2 归一化）。
+   - 提供 `OpenAICompatibleEmbedding`（直接请求 `/embeddings`，**不挂载 `x-opencode-session`**），以及 `create_embedding_model()`、`create_embedding_model_with_fallback()` 和线程安全单例 `get_text_embedder()` / `get_dimension()` / `refresh_embedder()`。
+3. **`hello_agents/memory/types/`**：
+   - `working.py`：`WorkingMemory` 支持容量与估算 token 双重限制、TTL 自动过期、`update()` 同步计数、`get_all()` 与 `forget()`（3 种策略）。
+   - `episodic.py`：`EpisodicMemory` 以 SQLite 表 `episodic_memories` 为单一数据源，支持中英文轻量匹配 + 近因与重要性加权、`get_session_episodes()`、`get_timeline()`、`get_all()`、`forget()` 与 `close()`。
+   - `semantic.py`：`SemanticMemory` 以 SQLite 表 `semantic_memories` 为单一数据源（可与情景记忆共用 `memory.db`），支持向量余弦 + 文本混合检索、`get_by_category()`、`get_by_subject()`、内容变更自动重嵌入、`forget()` 与 `close()`。
+   - `perceptual.py`：保留为可选扩展（`enable_perceptual=True` 当前显式抛出 `NotImplementedError`）。
+4. **`hello_agents/memory/manager.py` 与 `hello_agents/memory/__init__.py`**：
+   - `MemoryManager` 统一提供 `add_memory`、`retrieve_memories`（支持 `session_id` / `time_range` / `min_importance`）、`update_memory`、`remove_memory`、`forget_memories`、`consolidate_memories`（升迁重要性按 `min(1.0, importance * 1.1)` 钳制以兼容 Pydantic v2）、`get_memory_stats`、`clear_all_memories`、`close`，以及自动分类与重要性评估辅助方法。
+5. **`hello_agents/tools/builtin/memory_tool.py`**：
+   - 继承 `Tool`（`name="memory"`），通过 `action` 参数路由：`add` / `search` / `summary` / `stats` / `update` / `remove` / `forget` / `consolidate` / `clear_all`，并已在 `tools/builtin/__init__.py` 与 `tools/__init__.py` 导出。
+6. **`.env.example`**：已补充 `EMBED_MODEL_TYPE`、`EMBED_MODEL_NAME`、`EMBED_API_KEY`、`EMBED_BASE_URL` 配置说明。
 
-### 实现要点
-1. **`base.py`**：
-   - 使用 Pydantic v2 定义 `MemoryItem`（`id`、`content`、`memory_type`、`user_id`、`timestamp`、`importance`、`metadata: Dict[str, Any] = Field(default_factory=dict)`）与 `MemoryConfig`。
-   - 定义抽象基类 `BaseMemory`：`add`、`retrieve`、`update`、`remove`、`has_memory`、`clear`、`get_stats`。
-2. **`embedding.py`**：
-   - 定义统一接口 `EmbeddingModel`（`encode(texts)` 与 `dimension` 属性）。
-   - 第一版先提供零重依赖兜底（词频 / hash / TF-IDF），后续在里程碑 4 按需接入 DashScope、OpenAI 兼容 Embedding 或本地 `sentence-transformers`。
-   - **注意**：独立实现 HTTP/SDK 调用，不要挂载 `x-opencode-session`。
-3. **`types/`**：
-   - `WorkingMemory`：短期对话上下文，控制 `working_memory_capacity` 与 `working_memory_ttl_minutes`。
-   - `EpisodicMemory`：使用标准库 `sqlite3` 持久化（支持 `:memory:` 便于测试），可在 `metadata` 中记录 `session_id`（复用 `Agent.session_id`）。
-   - `SemanticMemory`：先用本地字典/SQLite 存储事实与概念，后续按需接 Neo4j。
-4. **`manager.py`**：
-   - 统一提供 `add_memory`、`retrieve_memories`、`update_memory`、`remove_memory`、`forget`（按重要性/时间清理）、`consolidate`（将高重要性工作记忆升迁到情景记忆）、`get_memory_stats`。
-5. **`tools/builtin/memory_tool.py`**：
-   - 继承 `Tool`，`name="memory"`，通过 `action` 参数路由：`add`、`search`、`summary`、`stats`、`update`、`remove`、`forget`、`consolidate`、`clear_all`。
-
-### 验收标准（DoD）
-- 新增 `tests/test_memory.py` 覆盖：增删改查、`min_importance` 过滤、`WorkingMemory` TTL/容量淘汰、`consolidate` 升迁、`forget` 清理。
-- 配合 `SimpleAgent` + `MemoryTool`（可用 `SequenceLLM` 或真实 LLM）跑通「记录用户姓名/职业 → 后续轮次回忆出用户信息」。
-- 全量 `pytest` 与 `ruff check --select E,F` 通过。
+### 验收状态
+- `tests/test_memory.py`（12 项测试）：覆盖 `EpisodicMemory`、`WorkingMemory`（含 `forget`）、`Embedding`（含 `requests.post` Mock 验证不挂载 `x-opencode-session`）、`SemanticMemory`（持久化与混合检索）、`MemoryManager`（含 `consolidate` 钳制与 `enable_perceptual`）、`MemoryTool` 全动作，以及 `SimpleAgent + ToolRegistry + MemoryTool` 端到端「记住 → 清历史 → 召回」流程。
+- 全量 `pytest`：**28 passed**。
+- 新增/修改文件 `ruff check --select E,F`：**All checks passed!**
 
 ---
 

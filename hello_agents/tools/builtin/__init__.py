@@ -1,1 +1,5 @@
-"""内置工具目录（后续按需添加 search / calculator / memory 等工具）"""
+"""内置工具导出"""
+
+from .memory_tool import MemoryTool
+
+__all__ = ["MemoryTool"]

@@ -121,6 +121,49 @@ class WorkingMemory(BaseMemory):
         self._clear_expired_memories()
         return self.memories.copy()
 
+    def forget(
+        self,
+        strategy: str = "importance_based",
+        threshold: float = 0.1,
+        max_age_days: int = 30,
+    ) -> int:
+        """按指定策略遗忘工作记忆，返回删除条数。
+
+        实现原理：
+            先清理 TTL 过期项，再根据策略收集待删除 ID 并调用 remove()：
+            - importance_based：删除 importance < threshold 的记忆；
+            - time_based：删除早于 max_age_days 天前的记忆；
+            - capacity_based：超过 config.max_capacity 时，按
+              (importance, timestamp) 从低到高删除超出部分；
+            - 未知策略抛出 ValueError。
+        """
+        self._clear_expired_memories()
+        now = datetime.now()
+        to_remove: List[str] = []
+
+        if strategy == "importance_based":
+            to_remove = [m.id for m in self.memories if m.importance < threshold]
+        elif strategy == "time_based":
+            cutoff = now - timedelta(days=max_age_days)
+            to_remove = [m.id for m in self.memories if m.timestamp < cutoff]
+        elif strategy == "capacity_based":
+            keep_limit = max(0, int(self.config.max_capacity))
+            if len(self.memories) > keep_limit:
+                ordered = sorted(
+                    self.memories,
+                    key=lambda m: (m.importance, m.timestamp),
+                )
+                excess = len(self.memories) - keep_limit
+                to_remove = [m.id for m in ordered[:excess]]
+        else:
+            raise ValueError(f"不支持的遗忘策略: {strategy}")
+
+        removed = 0
+        for memory_id in to_remove:
+            if self.remove(memory_id):
+                removed += 1
+        return removed
+
     def get_stats(self) -> Dict[str, Any]:
         """获取工作记忆统计信息"""
         self._clear_expired_memories()
