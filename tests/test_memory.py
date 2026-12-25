@@ -441,11 +441,16 @@ def test_working_memory_eviction_ttl_update_and_forget() -> None:
     assert wm.has_memory("w1") is False
     assert wm.has_memory("w2") is True and wm.has_memory("w3") is True
 
-    # update 同步 token 计数
+    # update 同步 token 计数，并支持多词/部分中文词元检索
     old_tokens = wm.get_stats()["current_tokens"]
-    assert wm.update("w2", content="我叫李明，做 Python 开发工程师", importance=0.95)
+    assert wm.update(
+        "w2",
+        content="我叫李明，是一名 Python 后端工程师",
+        importance=0.95,
+    )
     assert wm.get_stats()["current_tokens"] > old_tokens
     assert [m.id for m in wm.retrieve("", user_id="u1", min_importance=0.9)] == ["w2"]
+    assert [m.id for m in wm.retrieve("李明 工程师", user_id="u1")] == ["w2"]
 
     # TTL 过期自动清理
     wm.memories.append(
@@ -761,6 +766,17 @@ def test_memory_tool_actions_and_errors() -> None:
         tool.run({"action": "add", "content": "待清空"})
         assert "已清空" in tool.run({"action": "clear_all"})
         assert "总记忆数: 0" in tool.run({"action": "stats"})
+
+        # 未指定 memory_type 时自动分类（用户档案应进入 semantic）
+        auto_res = tool.run(
+            {
+                "action": "add",
+                "content": "用户叫李明，是一名 Python 后端工程师",
+            }
+        )
+        assert "类型: semantic" in auto_res
+        miss_res = tool.run({"action": "search", "query": "星座"})
+        assert "summary" in miss_res
     finally:
         tool.close()
 

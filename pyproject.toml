@@ -28,6 +28,14 @@ memory = [
     "qdrant-client>=1.9.0",
     "neo4j>=5.0.0",
 ]
+rag = [
+    "numpy>=2.0.0,<3.0.0",
+    "scikit-learn>=1.0.0",
+    "pypdf>=3.9.0",
+]
+memory-rag = [
+    "hello-agents[memory,rag]",
+]
 protocols = [
     "fastmcp>=2.0.0,<3.0.0",
 ]

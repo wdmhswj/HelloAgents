@@ -5,10 +5,14 @@
 - 重要性与时间衰减淘汰：尊重调用方传入的重要性分数。
 """
 
+import re
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..base import BaseMemory, MemoryConfig, MemoryItem
+
+_WORD_RE = re.compile(r"[a-z0-9_]+")
+_CJK_RE = re.compile(r"[\u4e00-\u9fff]+")
 
 
 class WorkingMemory(BaseMemory):
@@ -43,31 +47,94 @@ class WorkingMemory(BaseMemory):
         self._check_capacity()
         return memory_item.id
 
+    def _tokenize(self, text: str) -> Set[str]:
+        """提取英文/数字词以及中文单字与二元词片用于轻量匹配。
+
+        实现原理：
+            转小写后抽取 [a-z0-9_]+ 英文词及中文单字/二元词片（bigram），
+            无需第三方分词库即可支持中英文多词与部分词匹配。
+        """
+        lowered = text.lower()
+        tokens: Set[str] = set(_WORD_RE.findall(lowered))
+        for seq in _CJK_RE.findall(lowered):
+            tokens.update(seq)
+            if len(seq) >= 2:
+                tokens.update(seq[i : i + 2] for i in range(len(seq) - 1))
+        return tokens
+
+    def _text_similarity(self, query: str, content: str) -> float:
+        """计算查询与记忆内容的轻量文本相似度（0.0 ~ 1.0）。
+
+        实现原理：
+            空查询返回 1.0；精确子串命中返回 0.7 + 0.3 * 长度覆盖率；
+            否则计算查询词元在内容词元中的召回重合率并乘以 0.65。
+        """
+        q = query.lower().strip()
+        c = content.lower().strip()
+        if not q:
+            return 1.0
+        if not c:
+            return 0.0
+        if q in c:
+            return min(1.0, 0.7 + 0.3 * len(q) / max(len(c), len(q)))
+
+        q_tokens = self._tokenize(q)
+        if not q_tokens:
+            return 0.0
+        c_tokens = self._tokenize(c)
+        return 0.65 * (len(q_tokens & c_tokens) / len(q_tokens))
+
     def retrieve(
         self,
         query: str,
         limit: int = 5,
         **kwargs: Any,
     ) -> List[MemoryItem]:
-        """检索相关记忆，支持 user_id / min_importance 过滤"""
+        """检索相关记忆，支持 user_id / min_importance / time_range 过滤。
+
+        实现原理：
+            先清理 TTL 过期记忆并按过滤条件筛选；非空查询采用轻量词元/子串
+            相似度结合重要性加权（0.8 + 0.4 * importance）排序，空查询按
+            重要性与时间戳降序返回。
+        """
+        if limit <= 0:
+            return []
+
         self._clear_expired_memories()
 
         min_importance = float(kwargs.get("min_importance", 0.0))
         user_id: Optional[str] = kwargs.get("user_id")
-        query_lower = query.lower().strip()
+        time_range: Optional[Tuple[datetime, datetime]] = kwargs.get("time_range")
+        has_query = bool(query.strip())
 
-        results: List[MemoryItem] = []
+        scored: List[Tuple[float, float, float, MemoryItem]] = []
         for item in self.memories:
             if user_id is not None and item.user_id != user_id:
                 continue
             if item.importance < min_importance:
                 continue
-            if query_lower and query_lower not in item.content.lower():
-                continue
-            results.append(item)
+            if time_range is not None:
+                start_dt, end_dt = time_range
+                if not (start_dt <= item.timestamp <= end_dt):
+                    continue
 
-        results.sort(key=lambda x: (-x.importance, -x.timestamp.timestamp()))
-        return results[:limit]
+            if has_query:
+                text_score = self._text_similarity(query, item.content)
+                if text_score <= 0.0:
+                    continue
+                combined = text_score * (0.8 + 0.4 * item.importance)
+            else:
+                combined = item.importance
+
+            scored.append(
+                (combined, item.importance, item.timestamp.timestamp(), item)
+            )
+
+        scored.sort(
+            key=lambda entry: (entry[0], entry[1], entry[2]),
+            reverse=True,
+        )
+        return [entry[3] for entry in scored[:limit]]
 
     def update(
         self,

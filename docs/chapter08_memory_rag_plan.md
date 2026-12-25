@@ -18,7 +18,7 @@
 | 里程碑 1 | 缺口 2 | `ToolRegistry` 支持结构化多参数字典与参数校验 | ✅ 已完成 |
 | 里程碑 2 | 缺口 1 | `SimpleAgent` 接入 JSON 工具调用闭环与容错 | ✅ 已完成 |
 | 里程碑 3 | 缺口 3 | `hello_agents/memory/` 记忆核心层、`MemoryTool` 与配置 | ✅ 已完成 |
-| 里程碑 4 | 缺口 4 | `pyproject.toml` 依赖分组、轻量 RAG 流水线、`RAGTool` 与可选后端 | ⏳ 待实现 |
+| 里程碑 4 | 缺口 4 | `pyproject.toml` 依赖分组、轻量 RAG 流水线、`RAGTool` 与可选后端 | ✅ Step 4a 已完成（Step 4b 按需可选） |
 
 ---
 
@@ -102,12 +102,12 @@ hello_agents/
 
 ---
 
-## 6. 里程碑 4：依赖分组、RAG 流水线与可选后端
+## 6. 里程碑 4：依赖分组、RAG 流水线与可选后端（Step 4a 已完成）
 
 ### 目标
 完善 `pyproject.toml` 可选依赖声明，并按「先轻量本地可跑，再按需升级外部后端」实现多文档检索增强生成（RAG）。
 
-### `pyproject.toml` 可选依赖调整
+### `pyproject.toml` 可选依赖（已更新）
 ```toml
 [project.optional-dependencies]
 rag = [
@@ -125,43 +125,46 @@ memory-rag = [
 ```
 > 保持 `torch`、`transformers`、`sentence-transformers`、`markitdown`、`spacy` 为按需手动安装，不要放进默认核心 `dependencies`。
 
-### 建议新增文件
+### 已落地文件（Step 4a）
 ```text
 hello_agents/
 ├── memory/
+│   ├── __init__.py                  # 统一导出存储与 RAG 接口
 │   ├── storage/
 │   │   ├── __init__.py
-│   │   ├── document_store.py    # SQLite 文档块与元数据存储（默认零外部服务）
-│   │   ├── qdrant_store.py      # 可选：Qdrant 向量存储（支持内存/本地/云端）
-│   │   └── neo4j_store.py       # 可选：Neo4j 图存储
+│   │   └── document_store.py        # SQLiteDocumentStore 双表 + 命名空间隔离 + 事务替换
 │   └── rag/
 │       ├── __init__.py
-│       ├── document.py          # 文档加载（.txt/.md/.pdf）与切块
-│       └── pipeline.py          # 索引、检索、命名空间隔离与问答编排
+│       ├── document.py              # Document / DocumentChunk / load_document / DocumentProcessor
+│       └── pipeline.py              # SearchHit / RAGPipeline / create_rag_pipeline
 └── tools/
+    ├── __init__.py                  # 导出 RAGTool
     └── builtin/
-        └── rag_tool.py          # RAGTool（add_document / search / ask / stats / clear）
+        ├── __init__.py              # 导出 RAGTool
+        └── rag_tool.py              # RAGTool（add_document / add_text / search / ask / stats / clear）
 examples/
-└── chapter08_memory_rag.py      # 记忆助手 / 知识检索助手 / 组合助手示例
+└── chapter08_memory_rag.py          # --offline / --live 演示（独立 ml_demo / combo_demo 命名空间）
 tests/
-└── test_rag.py                  # RAG 切块、检索、命名空间隔离与降级测试
+└── test_rag.py                      # 6 项 RAG 单元测试与重依赖降级回归
 ```
 
-### 分两步推进
-1. **Step 4a（轻量本地 RAG）**：
-   - 安装 `uv pip install -e ".[rag]"`。
-   - 先支持 `.txt` / `.md`（以及可选 `.pdf`）加载与滑动窗口切块。
-   - 使用 `scikit-learn` TF-IDF + 余弦相似度 + SQLite `document_store.py` 跑通 `add_document → search → ask`。
-   - `ask` 调用现有 `HelloAgentsLLM` 将 Top-K 片段注入提示词生成带出处的回答。
-2. **Step 4b（按需升级重后端）**：
-   - 接入真语义 Embedding（DashScope / OpenAI 兼容接口 / 本地 `sentence-transformers`）。
-   - 按需实现 `qdrant_store.py`、`neo4j_store.py` 及 `markitdown` 多格式解析，缺失依赖时提供清晰的报错或降级提示。
+### 在线实测连带优化
+1. **`hello_agents/tools/registry.py`**：`get_tools_description()` 输出每个 `Tool` 的参数名、类型、必填/可选、默认值与说明，并修复既有长行提示。
+2. **`hello_agents/memory/types/working.py`**：`retrieve()` 升级为轻量中英文词元/子串匹配 + 重要性加权，并支持 `time_range` 与 `limit <= 0`。
+3. **`hello_agents/memory/manager.py` 与 `hello_agents/tools/builtin/memory_tool.py`**：`_is_semantic_content()` 扩展用户档案关键词；`MemoryTool` 缺省 `memory_type` 时开启 `auto_classify=True` 并返回实际写入类型，搜索未命中时提示使用简短关键词或 `action='summary'`。
+4. **`.gitignore`**：新增忽略运行产物目录 `memory_data/` 与 `knowledge_base/`。
 
-### 验收标准（DoD）
-- 对测试 `.md` / `.txt`（及可选 `.pdf`）完成入库、切块、Top-K 检索与 `ask` 问答。
-- 验证不同 `rag_namespace` 下的知识库互不串扰。
-- **降级回归**：未安装 `qdrant-client` / `neo4j` / `torch` 时，`import hello_agents` 及核心测试依然全部通过。
-- 运行 `examples/chapter08_memory_rag.py` 验证「记忆 + RAG 组合助手」端到端流程。
+### 分步状态
+1. **Step 4a（轻量本地 RAG）**：✅ **已完成**
+   - 已实现 `.txt` / `.md` / 代码文件 UTF-8 加载、可选 `pypdf` 懒导入、滑动窗口切块、SQLite `SQLiteDocumentStore`（命名空间隔离 + 事务替换）、`HashEmbedding` + 文本轻量混合检索、`RAGPipeline.ask()`（仅命中非空时懒初始化 `HelloAgentsLLM`）以及 `RAGTool`（`clear` 需 `confirm=true`）。
+2. **Step 4b（按需升级重后端）**：⏳ **按需可选**
+   - 后续按实际需要接入 `qdrant_store.py`、`neo4j_store.py`、`markitdown` 多格式解析以及 DashScope / 本地 `sentence-transformers` 语义嵌入，缺失依赖时保持优雅降级。
+
+### 验收状态
+- `pytest -v tests`：**34 passed**（含 `tests/test_rag.py` 6 项、降级导入测试及 `SimpleAgent + MemoryTool + RAGTool` 端到端测试）。
+- `ruff check --select E,F`（本次全部新增/修改文件）：**All checks passed!**
+- `python examples/chapter08_memory_rag.py --offline`：**退出码 0**，无残留临时目录。
+- `python examples/chapter08_memory_rag.py --live`：**实测通过**，验证 `memory_data/memory.db`（`semantic_memories` 自动落盘与跨轮召回）及 `knowledge_base/rag.db`（`ml_demo` / `combo_demo` 命名空间隔离）。
 
 ---
 

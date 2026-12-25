@@ -62,7 +62,9 @@ class ToolRegistry:
 
         if name in self._functions:
             try:
-                input_text = params if isinstance(params, str) else params.get("input", "")
+                input_text = (
+                    params if isinstance(params, str) else params.get("input", "")
+                )
                 return self._functions[name]["func"](input_text)
             except Exception as exc:
                 return f"错误：执行工具 '{name}' 时发生异常: {exc}"
@@ -70,10 +72,19 @@ class ToolRegistry:
         return f"错误：未找到名为 '{name}' 的工具。"
 
     def get_tools_description(self) -> str:
-        """返回供提示词使用的工具描述列表"""
+        """返回供提示词使用的工具描述列表（包含 Tool 参数定义）"""
         descriptions: List[str] = []
         for tool in self._tools.values():
             descriptions.append(f"- {tool.name}: {tool.description}")
+            for param in tool.get_parameters():
+                req_label = "必填" if param.required else "可选"
+                default_info = (
+                    f", 默认: {param.default}" if param.default is not None else ""
+                )
+                descriptions.append(
+                    f"  - {param.name} ({param.type}, {req_label}{default_info}): "
+                    f"{param.description}"
+                )
         for name, info in self._functions.items():
             descriptions.append(f"- {name}: {info['description']}")
         return "\n".join(descriptions) if descriptions else "暂无可用工具"

@@ -79,9 +79,12 @@ class MemoryTool(Tool):
             ToolParameter(
                 name="memory_type",
                 type="string",
-                description="记忆类型：working / episodic / semantic",
+                description=(
+                    "记忆类型：working(短期) / episodic(事件) / "
+                    "semantic(长期事实与用户档案)，不传则自动分类"
+                ),
                 required=False,
-                default="working",
+                default=None,
             ),
             ToolParameter(
                 name="importance",
@@ -168,7 +171,7 @@ class MemoryTool(Tool):
         if action == "add":
             return self._add_memory(
                 content=parameters.get("content", ""),
-                memory_type=parameters.get("memory_type", "working"),
+                memory_type=parameters.get("memory_type"),
                 importance=parameters.get("importance"),
             )
         if action == "search":
@@ -219,24 +222,44 @@ class MemoryTool(Tool):
     def _add_memory(
         self,
         content: str,
-        memory_type: str = "working",
+        memory_type: Optional[str] = None,
         importance: Optional[float] = None,
     ) -> str:
-        """添加一条记忆并附带会话 ID"""
+        """添加一条记忆并附带会话 ID（未指定 memory_type 时自动分类）。"""
         cleaned = str(content).strip() if content is not None else ""
         if not cleaned:
             return "错误：add 操作需要提供非空的 content 参数。"
 
         metadata = {"session_id": self._ensure_session_id()}
+        explicit_type = str(memory_type).strip() if memory_type else ""
         try:
-            memory_id = self.memory_manager.add_memory(
-                content=cleaned,
-                memory_type=memory_type,
-                importance=None if importance is None else float(importance),
-                metadata=metadata,
-                auto_classify=False,
-            )
-            return f"记忆已添加 (ID: {memory_id}, 类型: {memory_type})"
+            if explicit_type:
+                memory_id = self.memory_manager.add_memory(
+                    content=cleaned,
+                    memory_type=explicit_type,
+                    importance=None if importance is None else float(importance),
+                    metadata=metadata,
+                    auto_classify=False,
+                )
+                stored_type = explicit_type
+            else:
+                memory_id = self.memory_manager.add_memory(
+                    content=cleaned,
+                    importance=None if importance is None else float(importance),
+                    metadata=metadata,
+                    auto_classify=True,
+                )
+                stored_type = next(
+                    (
+                        m_type
+                        for m_type, instance in (
+                            self.memory_manager.memory_types.items()
+                        )
+                        if instance.has_memory(memory_id)
+                    ),
+                    "working",
+                )
+            return f"记忆已添加 (ID: {memory_id}, 类型: {stored_type})"
         except Exception as exc:
             return f"错误：添加记忆失败: {exc}"
 
@@ -256,7 +279,10 @@ class MemoryTool(Tool):
             min_importance=min_importance,
         )
         if not results:
-            return f"未找到与 '{query}' 相关的记忆。"
+            return (
+                f"未找到与 '{query}' 相关的记忆。"
+                "可尝试更简短的关键词，或调用 action='summary' 查看全部记忆摘要。"
+            )
 
         labels = {
             "working": "工作记忆",

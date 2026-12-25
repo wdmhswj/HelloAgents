@@ -38,3 +38,7 @@ coverage.xml
 
 # Jupyter
 .ipynb_checkpoints/
+
+# 运行产物 / 本地数据目录
+memory_data/
+knowledge_base/

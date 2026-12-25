@@ -92,7 +92,11 @@ def test_tool_registry_multi_parameters() -> None:
     missing_result = registry.execute_tool("add", {"a": 2})
     assert "错误" in missing_result or "缺少" in missing_result
 
-    # 3. 校验 OpenAI schema 导出
+    # 3. 校验 OpenAI schema 导出与工具描述包含参数定义
     schema = registry.get_tool("add").to_openai_schema()
     assert schema["function"]["parameters"]["required"] == ["a", "b"]
     assert schema["function"]["parameters"]["properties"]["a"]["type"] == "integer"
+
+    desc = registry.get_tools_description()
+    assert "a (integer, 必填)" in desc
+    assert "b (integer, 必填)" in desc

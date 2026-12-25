@@ -391,9 +391,24 @@ class MemoryManager:
         """判断内容是否属于语义记忆。
 
         实现原理：
-            检测文本是否包含典型的概念、规则或知识关键词。
+            检测文本是否包含典型的概念、规则、知识或长期用户档案关键词。
         """
-        semantic_keywords = ["定义", "概念", "规则", "知识", "原理", "方法"]
+        semantic_keywords = [
+            "定义",
+            "概念",
+            "规则",
+            "知识",
+            "原理",
+            "方法",
+            "姓名",
+            "职业",
+            "喜欢",
+            "偏好",
+            "擅长",
+            "工程师",
+            "开发者",
+            "居住",
+        ]
         return any(keyword in content for keyword in semantic_keywords)
 
     def _calculate_importance(
